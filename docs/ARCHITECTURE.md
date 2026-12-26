@@ -44,7 +44,7 @@ not.
 | Source | Content | Format |
 |---|---|---|
 | Petrinex Conventional Volumetrics | Monthly AB production, 24 months | ZIP→CSV |
-| AER ST37 List of Wells | Well register: DLS location, status, licence | ZIP→TXT |
+| AER ST37 List of Wells | Well register: DLS location, status, licence | ZIP→XLSX |
 | Petrinex Business Associate / Field Codes | Operator and field reference data | CSV |
 | Government of Alberta `OilPrices` | Monthly WTI **and WCS**, USD/bbl, since 2005 | JSON |
 | Bank of Canada FXUSDCAD | Monthly USD/CAD rate | JSON |
@@ -76,7 +76,7 @@ definition. It does not grant any right over the source data.
 |---|---|---|
 | `00_download_raw.py` | `raw/` files | ST37 register and the two Petrinex reference files |
 | `01_ingest_petrinex.py` | `petrinex24.parquet` | Parallel download, nested unzip, cleaning, BOE conversion |
-| `02_ingest_aer_wells.py` | `dim_puits.parquet` | ST37 parsing, UWI reconstruction, DLS to lat/lon, reference joins |
+| `02_ingest_aer_wells.py` | `dim_puits.parquet` | ST37 parsing, UWI reconstruction, missing strings, DLS to lat/lon, reference joins |
 | `03_ingest_prices.py` | `dim_prix.parquet` | WTI plus USD/CAD into a monthly WCS in CAD |
 | `04_generate_costs.py` | `fact_couts.parquet` | Simulated OPEX and CAPEX, winter seasonality, incidents |
 | `05_generate_emissions.py` | `fact_emissions.parquet` | Scope 1 CO₂, CH₄ and CO₂e using NIR 2024 factors |
@@ -89,8 +89,23 @@ repository; `--data-dir` points it elsewhere, which is how the job sends the sam
 to the Unity Catalog volume. `--no-csv` skips the CSV copies, which nothing reads on
 Databricks.
 
-ST37 to Petrinex UWI coverage is **99.0%**, with 1,443 producing wells falling outside
-the register.
+ST37 to Petrinex UWI coverage is **99.6%** on the November 2024 to October 2026 window,
+with 530 producing wells falling outside the register. The published June 2026 snapshot,
+built from the previous ST37 file, stands at 99.0% and 1,443 wells.
+
+**The ST37 change of late 2026.** The AER withdrew the tab-delimited `ST37.zip` and now
+publishes `ST_37_Excel.zip`. Script 02 reads its `Production_Strings` workbook. Three
+things differ from the old file:
+
+- About 90,000 wells with several production strings have the same row repeated, with one
+  suffix, instead of one row per string. An exact join matches 86% of producing wells.
+  `completer_strings()` attaches each missing Petrinex UWI to its wellbore, the first 14
+  characters of the UWI. Location, field and licensee come from the wellbore. Status and
+  type can differ between strings, so they stay null. The count of `ACTIVE` wells is
+  therefore lower than with the old file, and the two are not comparable.
+- The operator code is gone, so `operator_name` is now the licensee.
+- Alphanumeric location exceptions such as `F1` or `AA` are kept. The old pattern
+  rejected them.
 
 ## Data model
 
@@ -212,6 +227,11 @@ same volume. A failure sends an email; the address lives in a gitignored
 and pins `dbt-core` 1.11.11 next to `dbt-databricks` 1.12.5. Without the `dbt-core` pin,
 pip resolves 1.12 in the job while the local build runs 1.11.
 
+**How Databricks runs a script.** A `spark_python_task` goes through `exec()`, so
+`__file__` is undefined and the script's folder is not on `sys.path`. Each script finds its
+folder from the compiled code object instead, and only raises `SystemExit` on a non-zero
+code.
+
 **Failure semantics.** Every bronze table and every mart is written with
 `CREATE OR REPLACE`, which Delta commits atomically. A run that fails part-way leaves the
 previous version of each table readable, so Power BI never sees a half-built month. Older
@@ -284,8 +304,11 @@ dbt build --profiles-dir .
 ```
 
 The project started on DuckDB, and `dbt-duckdb` stays in `requirements.txt` for that
-reason: a second `dev` output with `type: duckdb` and `path: ../../data/energy.duckdb`
-builds the same models offline, without spending the Free Edition quota. It is a local
+reason: a second `dev` output with `type: duckdb` and `path: ../../data/workspace.duckdb`
+builds the same models offline, without spending the Free Edition quota. The file must be
+named `workspace`, the catalog `sources.yml` reads. It needs an `alberta_bronze` schema
+with one view per Parquet file, and macros for the Spark functions `dim_date` uses
+(`explode`, `sequence`, `date_format`). It is a local
 test bench only; the published figures come from Databricks.
 
 Two things bite on a fresh workspace. The catalog has to be `workspace`, the one Free
@@ -333,13 +356,13 @@ liquids-only revenue, which makes it conservative rather than optimistic.
 vented and flared volumes, and shut-in wells are out. Costs, emissions and production
 share that definition.
 
-**1,443 producing wells sit outside the AER register**, 1.5% of production. They
+**1,443 producing wells sit outside the AER register** in the June 2026 snapshot, 1.5% of
+production. They
 are in Petrinex but not in the ST37 extract, and go into a labelled bucket rather than
 being dropped, so totals stay right and the gap stays visible.
 
-**Source substitutions.** ST37 arrives as tab-delimited text with no coordinates and no
-names, so coordinates come from a DLS conversion and names from the Petrinex reference
-files. EIA and Alpha Vantage both require API keys, so prices come from the Government
+**Source substitutions.** The ST37 well list has no coordinates and only codes for fields,
+so coordinates come from a DLS conversion and names from the Petrinex reference files. EIA and Alpha Vantage both require API keys, so prices come from the Government
 of Alberta's `OilPrices` table and the Bank of Canada instead.
 
 WCS used to be derived as WTI minus a fixed $17.50. Checked against the published

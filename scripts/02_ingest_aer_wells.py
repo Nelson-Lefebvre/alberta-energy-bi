@@ -3,39 +3,48 @@
 
 Sortie : data/processed/dim_puits.parquet
 
-SOURCES (toutes publiques, déposées dans data/raw/ par le script de récupération) :
-  - data/raw/ST37.zip          AER ST37 « List of Wells in Alberta » (TXT tabulé,
-                               24 colonnes, localisation DLS, ~record 322).
-                               https://static.aer.ca/prd/documents/sts/st37/ST37.zip
+SOURCES (toutes publiques, déposées dans data/raw/ par 00_download_raw.py) :
+  - data/raw/ST_37_Excel.zip   AER ST37 « List of Wells in Alberta », classeur
+                               « Production Strings » (une ligne par string).
+                               https://static.aer.ca/prd/documents/sts/st37/ST_37_Excel.zip
   - data/raw/ba_codes.csv      Petrinex Business Associate : BACode -> BAName
                                https://www.petrinex.gov.ab.ca/bbreports/PRABAIdentifiers.csv
   - data/raw/field_codes.csv   Petrinex Field Codes : FieldCode -> FieldName
                                https://www.petrinex.gov.ab.ca/bbreports/PRAFieldCodes.csv
 
-Écart assumé par rapport à la spécification de départ :
-  Le ST37 réel n'est PAS un Excel et ne contient ni latitude/longitude, ni noms
-  d'opérateur/champ (uniquement des codes), ni champ « area ». On reconstruit donc :
-    - uwi             : clé Petrinex 16 car. reconstruite depuis le DLS (UWI display)
+Fin 2026, l'AER a remplacé le TXT tabulé par ces classeurs. On reconstruit :
+    - uwi             : clé Petrinex 16 car. depuis Prod_String_UWI
     - latitude/long.  : converties (approximation grille DLS Alberta, ~niveau section)
-    - operator_name   : LICENSEE-CODE[:4] joint au référentiel BA
-    - field           : FIELD-CODE joint au référentiel Field
-    - region / area   : dérivées du township + méridien (le ST37 n'a pas d'area)
-    - well_type       : TYPE_SHORT_DESCRIPTION (usage du puits)
-    - status          : MODE_SHORT_DESCRIPTION mappé ACTIVE/SUSPENDED/ABANDONED
-    - spud_date       : FIN-DRL-DATE (libération du rig ≈ forage)
+    - operator_name   : titulaire de la licence (le code opérateur n'est plus publié)
+    - field           : Field_Code joint au référentiel Field
+    - region / area   : dérivées du township + méridien
+    - well_type       : Status_Type (usage du puits)
+    - status          : Status_Mode mappé ACTIVE/SUSPENDED/ABANDONED
+    - spud_date       : Final_Drill_Date (libération du rig ≈ forage)
+
+DÉFAUT DE LA SOURCE : LE SUFFIXE DES STRINGS
+--------------------------------------------
+Pour ~90 000 puits à plusieurs strings, le classeur répète la même ligne au lieu de
+donner chaque string : « /2 » trois fois au lieu de « /0 », « /2 », « /3 ». Jointe telle
+quelle, la dimension ne couvre plus que 86 % des puits productifs, contre 99 % avant.
+completer_strings() rattache donc les UWI Petrinex manquants à leur forage (mêmes 14
+premiers caractères). Localisation, champ et titulaire sont communs à tout le forage ;
+statut et type varient d'un string à l'autre et restent nuls.
 """
 
 from __future__ import annotations
 
+import io
 import sys
 import zipfile
 from pathlib import Path
 
 import numpy as np
+import openpyxl
 import pandas as pd
 
-# Databricks lance le fichier sans garantir que son dossier soit dans sys.path.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+# Databricks exécute le fichier par exec() : ni __file__, ni son dossier dans sys.path.
+sys.path.insert(0, str(Path(sys._getframe().f_code.co_filename).resolve().parent))
 
 from _paths import DATA_DIR, ECRIRE_CSV, PROCESSED_DIR, RAW_DIR  # noqa: E402
 
@@ -48,7 +57,7 @@ except (AttributeError, ValueError):
 # --------------------------------------------------------------------------- #
 # Chemins : data/ en local, Volume Unity Catalog sur Databricks (voir _paths.py)
 # --------------------------------------------------------------------------- #
-ST37_ZIP = RAW_DIR / "ST37.zip"
+ST37_ZIP = RAW_DIR / "ST_37_Excel.zip"
 BA_CSV = RAW_DIR / "ba_codes.csv"
 FIELD_CSV = RAW_DIR / "field_codes.csv"
 OUT_PARQUET = PROCESSED_DIR / "dim_puits.parquet"
@@ -60,19 +69,20 @@ FINAL_COLUMNS = [
     "well_type", "status", "spud_date", "latitude", "longitude",
 ]
 
-# Colonnes du WellList.txt (tabulé) — ordre exact du layout ST37 (oct. 2022)
-ST37_COLUMNS = [
-    "uwi_display", "uwi_id", "update_flag", "well_name", "field_code",
-    "pool_code", "os_area_code", "os_dep_code", "license_no", "licence_status",
-    "license_issue_date", "licensee_code", "agent_code", "operator_code",
-    "fin_drl_date", "well_total_depth", "well_stat_code", "well_stat_date",
-    "fluid_short_desc", "mode_short_desc", "type_short_desc",
-    "structure_short_desc", "scheme_type", "scheme_sub_type",
-]
+# Colonnes lues dans le classeur « Production Strings »
+ST37_COLUMNS = {
+    "Prod_String_UWI": "uwi_display",
+    "Field_Code": "field_code",
+    "Status_Mode": "mode",
+    "Status_Type": "type",
+    "Final_Drill_Date": "fin_drl_date",
+    "Licensee_BA_Id": "licensee_code",
+    "Licensee": "licensee_name",
+}
 
 # UWI display AER : "EE/LL-SS-TTT-RR<MER>/E"  (ex. "00/06-06-001-01W4/0")
 UWI_DISPLAY_RE = (
-    r"^(?P<exc>\d{2})/(?P<lsd>\d{2})-(?P<sec>\d{2})-(?P<twp>\d{3})-"
+    r"^(?P<exc>[0-9A-Z]{2})/(?P<lsd>\d{2})-(?P<sec>\d{2})-(?P<twp>\d{3})-"
     r"(?P<rge>\d{2})(?P<mer>[WE]\d)/(?P<event>\d+)$"
 )
 
@@ -80,13 +90,15 @@ UWI_DISPLAY_RE = (
 MER_BASE_LON = {"W2": -102.0, "W3": -106.0, "W4": -110.0, "W5": -114.0, "W6": -118.0}
 TWP_HEIGHT_DEG = 6.0 / 69.0857            # ~0.08685° de latitude par township (6 mi)
 
-# MODE_SHORT_DESCRIPTION (Appendix 2) -> statut normalisé (§5)
+# Status_Mode -> statut normalisé (§5)
 STATUS_MAP = {
-    "FLOW": "ACTIVE", "PUMP": "ACTIVE", "GASLFT": "ACTIVE",
-    "SUSP": "SUSPENDED",
-    "ABD": "ABANDONED", "ABZONE": "ABANDONED", "ABRENT": "ABANDONED",
-    "ABDWHP": "ABANDONED", "J&A": "ABANDONED",
+    "FLOWING": "ACTIVE", "PUMPING": "ACTIVE", "GAS LIFT": "ACTIVE",
+    "SUSPENDED": "SUSPENDED",
+    "ABANDONED": "ABANDONED", "ABANDONED ZONE": "ABANDONED",
+    "ABANDONED & RE-ENTERED": "ABANDONED", "ABANDONED & WHIPSTOCKED": "ABANDONED",
+    "JUNKED & ABANDONED": "ABANDONED",
 }
+NON_APPLICABLE = "Not Applicable"
 
 
 # --------------------------------------------------------------------------- #
@@ -135,19 +147,40 @@ def dls_to_latlon(twp, rge, mer, sec, lsd) -> tuple[np.ndarray, np.ndarray]:
 # --------------------------------------------------------------------------- #
 def read_st37() -> pd.DataFrame:
     with zipfile.ZipFile(ST37_ZIP) as z:
-        name = z.namelist()[0]
-        with z.open(name) as fh:
-            df = pd.read_csv(
-                fh, sep="\t", header=None, names=ST37_COLUMNS,
-                dtype=str, encoding="latin-1",
-                keep_default_na=False, na_filter=False,
-                quoting=3,  # csv.QUOTE_NONE
-                on_bad_lines="skip",
-            )
-    # Nettoyage générique des espaces de remplissage
-    for c in df.columns:
-        df[c] = df[c].str.strip()
+        noms = [n for n in z.namelist() if "Production_Strings" in n]
+        if len(noms) != 1:
+            raise RuntimeError(f"Classeur Production_Strings introuvable : {z.namelist()}")
+        contenu = io.BytesIO(z.read(noms[0]))
+
+    # read_only : lecture en flux, le classeur fait 600 Mo une fois décompressé.
+    classeur = openpyxl.load_workbook(contenu, read_only=True)
+    lignes = classeur.worksheets[0].iter_rows(values_only=True)
+    entete = [str(c).strip() for c in next(lignes)]
+    manquantes = set(ST37_COLUMNS) - set(entete)
+    if manquantes:
+        raise RuntimeError(f"Colonnes ST37 absentes : {sorted(manquantes)}")
+    positions = [entete.index(c) for c in ST37_COLUMNS]
+    df = pd.DataFrame(
+        ([ligne[p] for p in positions] for ligne in lignes),
+        columns=list(ST37_COLUMNS.values()),
+    )
+    classeur.close()
+
+    for c in df.columns.drop("fin_drl_date"):
+        df[c] = df[c].fillna("").astype(str).str.strip()
     return df
+
+
+def completer_strings(dim: pd.DataFrame, uwi_petrinex: pd.Series) -> pd.DataFrame:
+    """Ajoute les strings Petrinex absents de l'ST37 mais dont le forage y figure."""
+    manquants = pd.Series(uwi_petrinex.dropna().astype(str).unique())
+    manquants = manquants[~manquants.isin(dim["uwi"])]
+    forages = dim.assign(forage=dim["uwi"].str[:14]).drop_duplicates("forage")
+    ajout = pd.DataFrame({"uwi": manquants, "forage": manquants.str[:14]}).merge(
+        forages.drop(columns="uwi"), on="forage"
+    )
+    ajout[["status", "well_type"]] = None
+    return pd.concat([dim, ajout[dim.columns]], ignore_index=True)
 
 
 def main() -> int:
@@ -191,17 +224,16 @@ def main() -> int:
     fld["FieldName"] = fld["FieldName"].str.strip()
     field_map = dict(zip(fld["FieldCode"], fld["FieldName"]))
 
-    # LICENSEE-CODE / OPERATOR-CODE : 4 premiers car. = code BA (5e = suffixe)
-    licensee4 = raw["licensee_code"].str[:4]
-    operator4 = raw["operator_code"].str[:4].where(raw["operator_code"].str.len() >= 4, "")
-    operator_name = operator4.map(ba_map).fillna(licensee4.map(ba_map))
+    operator_name = raw["licensee_code"].str.zfill(4).str[:4].map(ba_map).fillna(
+        raw["licensee_name"].where(raw["licensee_name"].ne(""), other=pd.NA)
+    )
 
     field_name = raw["field_code"].str.zfill(4).map(field_map)
 
     # --- Conversion coordonnées --------------------------------------------- #
     lat, lon = dls_to_latlon(twp, rge, mer, sec, lsd)
 
-    # --- Région / area (le ST37 n'a pas d'area : dérivé township + méridien) -- #
+    # --- Région / area (dérivées du township + méridien) -- #
     # Region : 4 buckets (§5). Peace River = NW (W6, ou W5 township élevé).
     region = np.select(
         condlist=[
@@ -219,11 +251,10 @@ def main() -> int:
     ).fillna("Inconnu").to_numpy()
 
     # --- Statut / type / spud ------------------------------------------------ #
-    status = raw["mode_short_desc"].map(STATUS_MAP).fillna(
-        raw["mode_short_desc"].where(raw["mode_short_desc"].ne("N/A"), other=pd.NA)
-    )
-    well_type = raw["type_short_desc"].where(raw["type_short_desc"].ne("N/A"), other=pd.NA)
-    spud_date = pd.to_datetime(raw["fin_drl_date"], format="%Y%m%d", errors="coerce")
+    mode = raw["mode"].where(~raw["mode"].isin(["", NON_APPLICABLE]), other=pd.NA)
+    status = mode.map(STATUS_MAP).fillna(mode)
+    well_type = raw["type"].where(~raw["type"].isin(["", NON_APPLICABLE]), other=pd.NA)
+    spud_date = pd.to_datetime(raw["fin_drl_date"], errors="coerce")
 
     # --- Assemblage ---------------------------------------------------------- #
     df = pd.DataFrame({
@@ -245,6 +276,12 @@ def main() -> int:
     df = df[df["latitude"].between(48.9, 60.1) & df["longitude"].between(-120.2, -109.8)]
     df = df.drop_duplicates(subset="uwi", keep="last").reset_index(drop=True)
     print(f"  Lignes après nettoyage : {len(df):,}  (retirées : {avant - len(df):,})")
+
+    if PETRINEX_PARQUET.exists():
+        avant = len(df)
+        petrinex = pd.read_parquet(PETRINEX_PARQUET, columns=["uwi"])["uwi"]
+        df = completer_strings(df, petrinex)
+        print(f"  Strings rattachés à leur forage : {len(df) - avant:,}")
 
     # str/object avant Parquet (compat PyArrow, §3.3)
     for col in ("uwi", "operator_name", "area", "region", "field", "well_type", "status"):
@@ -296,4 +333,5 @@ def report_uwi_coverage(dim: pd.DataFrame) -> None:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    if code := main():  # SystemExit(0) serait lu comme une erreur par ipykernel
+        raise SystemExit(code)

@@ -4,7 +4,7 @@
 Remplace les trois curl manuels de la documentation. Sur Databricks, aucune commande
 ne s'exécute entre deux tâches : le Job doit pouvoir repartir d'un Volume vide.
 
-Sortie : <data-dir>/raw/ST37.zip, ba_codes.csv, field_codes.csv
+Sortie : <data-dir>/raw/ST_37_Excel.zip, ba_codes.csv, field_codes.csv
 """
 
 from __future__ import annotations
@@ -14,13 +14,13 @@ from pathlib import Path
 
 import requests
 
-# Databricks lance le fichier sans garantir que son dossier soit dans sys.path.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+# Databricks exécute le fichier par exec() : ni __file__, ni son dossier dans sys.path.
+sys.path.insert(0, str(Path(sys._getframe().f_code.co_filename).resolve().parent))
 
 from _paths import RAW_DIR  # noqa: E402
 
 SOURCES = {
-    "ST37.zip": "https://static.aer.ca/prd/documents/sts/st37/ST37.zip",
+    "ST_37_Excel.zip": "https://static.aer.ca/prd/documents/sts/st37/ST_37_Excel.zip",
     "ba_codes.csv": "https://www.petrinex.gov.ab.ca/bbreports/PRABAIdentifiers.csv",
     "field_codes.csv": "https://www.petrinex.gov.ab.ca/bbreports/PRAFieldCodes.csv",
 }
@@ -40,4 +40,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    if code := main():  # SystemExit(0) serait lu comme une erreur par ipykernel
+        raise SystemExit(code)

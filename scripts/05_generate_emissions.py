@@ -60,8 +60,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-# Databricks lance le fichier sans garantir que son dossier soit dans sys.path.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+# Databricks exécute le fichier par exec() : ni __file__, ni son dossier dans sys.path.
+sys.path.insert(0, str(Path(sys._getframe().f_code.co_filename).resolve().parent))
 
 from _paths import DATA_DIR, ECRIRE_CSV, PROCESSED_DIR  # noqa: E402
 from production_universe import (  # noqa: E402
@@ -397,4 +397,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    if code := main():  # SystemExit(0) serait lu comme une erreur par ipykernel
+        raise SystemExit(code)

@@ -20,7 +20,7 @@ models:
       - name: activity_type
         tests:
           - accepted_values:
-              values: ['PROD', 'SHUTIN', 'FUEL', 'VENT']
+              values: ['PROD', 'SHUTIN', 'FUEL', 'VENT', 'FLARE']
 
   - name: stg_aer_wells
     description: "Dimension puits ST37 — une ligne par UWI."

@@ -141,9 +141,9 @@ Five pages, one conformed region slicer, row-level security on three roles.
 ![Production and wells map](docs/screenshots/p2_production.png)
 
 Producing wells geolocated from coordinates rebuilt out of the Dominion Land Survey,
-since ST37 ships without lat/lon. 99.0% of them resolve; the remaining 1,443 carry a UWI
-the register does not know, and land in the "outside AER register" bucket rather than
-being dropped.
+since the ST37 well list carries no lat/lon. In the June 2026 snapshot 99.0% of them
+resolve; the remaining 1,443 carry a UWI the register does not know, and land in the
+"outside AER register" bucket rather than being dropped.
 
 ### Costs and profitability
 
@@ -177,9 +177,12 @@ coefficient of variation of 5.2%.
 
 ## How it's built
 
-**Ingestion.** ST37 arrives as tab-delimited text with no coordinates and no operator
-names, so the hard part is UWI reconstruction, a DLS to lat/lon conversion, and joins
-back to the Petrinex reference files. **99.0% coverage** against the production data.
+**Ingestion.** The hard part is the well register: UWI reconstruction, a DLS to lat/lon
+conversion, and joins back to the Petrinex reference files. In late 2026 the AER replaced
+its tab-delimited ST37 file with Excel workbooks, and the new export repeats one row for
+wells with several production strings instead of listing each string. Joined as is, it
+matches only 86% of producing wells. The script attaches the missing strings to their
+wellbore, which brings coverage to **99.6%**.
 
 **Platform.** Databricks Free Edition: a Unity Catalog volume for files, then three
 schemas, `alberta_bronze`, `alberta_silver` and `alberta_gold`, in Delta. One job runs the

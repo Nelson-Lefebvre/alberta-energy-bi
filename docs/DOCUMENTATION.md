@@ -19,8 +19,8 @@ folder when the scripts run as Databricks job tasks. Gitignored, all public.
 | File | Source | Used by |
 |---|---|---|
 | `Vol_YYYY-MM-AB.*` | `petrinex.gov.ab.ca/publicdata/API/Files/AB/Vol/{YYYY-MM}/CSV` | script 01 |
-| `ST37.zip` (`WellList.txt`) | `static.aer.ca/.../st37/ST37.zip` | script 02 |
-| `St37-layout.pdf` | AER | TXT format spec (field positions, codes) |
+| `ST_37_Excel.zip` (`ST37_ Production_Strings.xlsx`) | `static.aer.ca/.../st37/ST_37_Excel.zip` | script 02 |
+| `ST37_ReferenceGuide.pdf` | AER | reference guide for the workbooks |
 | `ba_codes.csv` | `petrinex.gov.ab.ca/bbreports/PRABAIdentifiers.csv` | BA code → operator name |
 | `field_codes.csv` | `petrinex.gov.ab.ca/bbreports/PRAFieldCodes.csv` | field code → name |
 
@@ -29,11 +29,12 @@ Prices need no manual file: WTI **and WCS** from the Government of Alberta
 USD/CAD from the Bank of Canada Valet API (series `FXUSDCAD`). Note the response field is
 named `"Type "`, with a trailing space; script 03 strips keys rather than hard-coding it.
 
-**ST37 TXT layout.** 24 tab-delimited columns, including `UWI-DISPLAY-FORMAT`, DLS
-location (Township / Meridian / Range / Section / LSD), `WELL-NAME`, `FIELD-CODE`,
-`LICENSEE-CODE`, `OPERATOR-CODE`, `FIN-DRL-DATE`, `MODE_SHORT_DESCRIPTION` (status),
-`TYPE_SHORT_DESCRIPTION` (use). No latitude or longitude, which is why script 02 converts
-from DLS.
+**ST37 workbook.** Script 02 reads seven of the 27 columns: `Prod_String_UWI` (DLS
+location: Township / Meridian / Range / Section / LSD), `Field_Code`, `Status_Mode`,
+`Status_Type`, `Final_Drill_Date`, `Licensee_BA_Id` and `Licensee`. There is no latitude or
+longitude in this workbook, which is why script 02 converts from DLS. Until late 2026 the
+source was a tab-delimited TXT in `ST37.zip`; [`ARCHITECTURE.md`](ARCHITECTURE.md#python-pipeline)
+describes what changed.
 
 ## 2. Ingestion constants
 
@@ -158,9 +159,9 @@ are available per well. Read it as operating margin, not net profitability.
 
 | Point | Originally specified | Built instead | Why |
 |---|---|---|---|
-| ST37 source | Excel `aer_wells.xlsx` | tab-delimited TXT in `ST37.zip` | the AER publishes no Excel |
-| latitude / longitude | columns of ST37 | converted from DLS | absent from the TXT; avoids a geopandas dependency |
-| `operator_name`, `field` | names in ST37 | joins to Petrinex reference files | ST37 carries codes only |
+| ST37 source | Excel `aer_wells.xlsx` | `Production_Strings` workbook of `ST_37_Excel.zip` | published since late 2026; the project read a tab-delimited TXT before that |
+| latitude / longitude | columns of ST37 | converted from DLS | absent from that workbook; avoids a geopandas dependency |
+| `operator_name`, `field` | names in ST37 | joins to Petrinex reference files | the field is a code; operator is the licensee since late 2026 |
 | WTI, WCS and FX | EIA + Alpha Vantage | Government of Alberta + Bank of Canada | both originals require API keys; Alberta publishes WCS measured, so it is no longer derived from WTI |
 | relationship test | blocking | `warn` | residual is 24 rows, one UWI lost to case-insensitive dedup, against 99.0 % coverage |
 
@@ -207,8 +208,8 @@ publics.
 | Fichier | Source | Utilisé par |
 |---|---|---|
 | `Vol_YYYY-MM-AB.*` | `petrinex.gov.ab.ca/publicdata/API/Files/AB/Vol/{YYYY-MM}/CSV` | script 01 |
-| `ST37.zip` (`WellList.txt`) | `static.aer.ca/.../st37/ST37.zip` | script 02 |
-| `St37-layout.pdf` | AER | spécification du format TXT (positions, codes) |
+| `ST_37_Excel.zip` (`ST37_ Production_Strings.xlsx`) | `static.aer.ca/.../st37/ST_37_Excel.zip` | script 02 |
+| `ST37_ReferenceGuide.pdf` | AER | guide de référence des classeurs |
 | `ba_codes.csv` | `petrinex.gov.ab.ca/bbreports/PRABAIdentifiers.csv` | code BA → nom opérateur |
 | `field_codes.csv` | `petrinex.gov.ab.ca/bbreports/PRAFieldCodes.csv` | code champ → nom |
 
@@ -218,11 +219,12 @@ depuis 2005), USD/CAD depuis l'API Valet de la Banque du Canada (série `FXUSDCA
 Attention, le champ de la réponse s'appelle `"Type "`, avec une espace finale : le
 script 03 normalise les clés plutôt que de coder ce détail en dur.
 
-**Format du ST37 TXT.** 24 colonnes tabulées, dont `UWI-DISPLAY-FORMAT`, la localisation
-DLS (Township / Méridien / Range / Section / LSD), `WELL-NAME`, `FIELD-CODE`,
-`LICENSEE-CODE`, `OPERATOR-CODE`, `FIN-DRL-DATE`, `MODE_SHORT_DESCRIPTION` (statut),
-`TYPE_SHORT_DESCRIPTION` (usage). Ni latitude ni longitude, d'où la conversion DLS du
-script 02.
+**Classeur ST37.** Le script 02 lit sept des 27 colonnes : `Prod_String_UWI` (localisation
+DLS : Township / Méridien / Range / Section / LSD), `Field_Code`, `Status_Mode`,
+`Status_Type`, `Final_Drill_Date`, `Licensee_BA_Id` et `Licensee`. Ni latitude ni longitude
+dans ce classeur, d'où la conversion DLS du script 02. Jusqu'à fin 2026, la source était un
+TXT tabulé dans `ST37.zip` ; [`ARCHITECTURE.md`](ARCHITECTURE.md#python-pipeline) décrit ce
+qui a changé.
 
 ## 2. Constantes d'ingestion
 
@@ -354,9 +356,9 @@ par puits. À lire comme une marge opératoire, pas comme une rentabilité nette
 
 | Point | Spécifié à l'origine | Réalisé | Pourquoi |
 |---|---|---|---|
-| Source ST37 | Excel `aer_wells.xlsx` | TXT tabulé dans `ST37.zip` | l'AER ne publie pas d'Excel |
-| latitude / longitude | colonnes du ST37 | converties depuis le DLS | absentes du TXT ; évite une dépendance geopandas |
-| `operator_name`, `field` | noms dans le ST37 | jointures aux référentiels Petrinex | le ST37 ne porte que des codes |
+| Source ST37 | Excel `aer_wells.xlsx` | classeur `Production_Strings` de `ST_37_Excel.zip` | publié depuis fin 2026 ; le projet lisait auparavant un TXT tabulé |
+| latitude / longitude | colonnes du ST37 | converties depuis le DLS | absentes de ce classeur ; évite une dépendance geopandas |
+| `operator_name`, `field` | noms dans le ST37 | jointures aux référentiels Petrinex | le champ est un code ; l'opérateur est le titulaire depuis fin 2026 |
 | WTI, WCS et change | EIA + Alpha Vantage | Gouvernement de l'Alberta + Banque du Canada | les deux sources d'origine exigent des clés API ; l'Alberta publiant le WCS mesuré, il n'est plus dérivé du WTI |
 | test relationnel | bloquant | `warn` | reliquat de 24 lignes, un UWI perdu à la déduplication insensible à la casse, pour 99,0 % de couverture |
 

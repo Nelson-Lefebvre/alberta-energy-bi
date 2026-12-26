@@ -39,6 +39,7 @@ resources:
               - pandas==3.0.3
               - numpy==2.4.6
               - pyarrow==24.0.0
+              - openpyxl==3.1.5
               - requests==2.31.0
               - python-dateutil==2.9.0.post0
         # dbt-core épinglé comme en local : sans lui, pip prendrait la 1.12.
